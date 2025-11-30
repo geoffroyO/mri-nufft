@@ -32,6 +32,7 @@ from helpers import (
         "finufft",
         "cufinufft",
         "gpunufft",
+        "jax",
         "sigpy",
         "torchkbnufft-cpu",
         "torchkbnufft-gpu",

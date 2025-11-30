@@ -1018,11 +1018,11 @@ def power_method(
         x = np.random.random(operator.shape).astype(operator.cpx_dtype)
     xp = get_array_module(x)
     x_norm = norm_func(x)
-    x /= x_norm
+    x = x / x_norm  # Avoid in-place for immutable arrays (e.g., JAX)
     for i in range(max_iter):  # noqa: B007
         x_new = AHA(x)
         x_new_norm = norm_func(x_new)
-        x_new /= x_new_norm
+        x_new = x_new / x_new_norm  # Avoid in-place for immutable arrays
         if xp.linalg.norm(x_norm - x_new_norm) < 1e-6:
             break
         x_norm = x_new_norm

@@ -12,6 +12,7 @@ ARRAY_LIBS = {
     "cupy": (None, None),
     "torch": (None, None),
     "tensorflow": (None, None),
+    "jax": (None, None),
 }
 
 ArrayTypes = np.ndarray
@@ -21,13 +22,15 @@ TENSORFLOW_AVAILABLE = True
 CUPY_AVAILABLE = True
 AUTOGRAD_AVAILABLE = True
 TORCH_AVAILABLE = True
+JAX_AVAILABLE = True
 
 try:
     import cupy as cp
 
     ARRAY_LIBS["cupy"] = (cp, cp.ndarray)
     ArrayTypes = ArrayTypes | cp.ndarray
-except ImportError:
+except Exception:
+    # Catch ImportError and other exceptions (e.g., cupy circular import issues)
     CUPY_AVAILABLE = False
 
 try:
@@ -57,6 +60,23 @@ except ImportError:
     TENSORFLOW_AVAILABLE = False
     pass
 
+try:
+    import jax
+    import jax.numpy as jnp
+
+    ARRAY_LIBS["jax"] = (jnp, jax.Array)
+    ArrayTypes = ArrayTypes | jax.Array
+except ImportError:
+    JAX_AVAILABLE = False
+    NP2JAX = {}
+else:
+    NP2JAX = {
+        np.dtype("float64"): jnp.float64,
+        np.dtype("float32"): jnp.float32,
+        np.dtype("complex64"): jnp.complex64,
+        np.dtype("complex128"): jnp.complex128,
+    }
+
 DEEPINV_AVAILABLE = TORCH_AVAILABLE
 
 try:
@@ -79,11 +99,14 @@ def get_array_module(array: NDArray | Number) -> np:  # type: ignore
 def auto_cast(array, dtype: DTypeLike):
     """Cast an array or a tensor to the desired dtype.
 
-    This automatically convert numpy/torch dtype to suitable format.
+    This automatically convert numpy/torch/jax dtype to suitable format.
     """
     module = get_array_module(array)
     if module.__name__ == "torch":
         return array.to(NP2TORCH[np.dtype(dtype)], copy=False)
+    elif module.__name__ == "jax.numpy":
+        # JAX arrays use astype, but we use the mapped dtype for consistency
+        return array.astype(NP2JAX.get(np.dtype(dtype), dtype))
     else:
         return array.astype(dtype, copy=False)
 
@@ -127,6 +150,37 @@ def is_host_array(var) -> bool:
     return False
 
 
+def is_jax_array(var) -> bool:
+    """Check if var is a JAX array."""
+    return JAX_AVAILABLE and isinstance(var, jax.Array)
+
+
+def is_jax_on_gpu(var) -> bool:
+    """Check if var is a JAX array on GPU."""
+    if not is_jax_array(var):
+        return False
+    # JAX devices have a 'platform' attribute ('cpu', 'gpu', 'tpu')
+    devices = var.devices()
+    return any(d.platform == "gpu" for d in devices)
+
+
+def get_jax_device(var):
+    """Get the JAX device of a JAX array.
+
+    Args:
+        var: A JAX array.
+
+    Returns:
+        The JAX device, or None if not a JAX array.
+    """
+    if not is_jax_array(var):
+        return None
+    # JAX arrays can be sharded across multiple devices
+    # Return the first device for simplicity
+    devices = var.devices()
+    return next(iter(devices)) if devices else None
+
+
 def pin_memory(array: NDArray) -> NDArray:
     """Create a copy of the array in pinned memory."""
     mem = cp.cuda.alloc_pinned_memory(array.nbytes)
@@ -167,6 +221,14 @@ TF_NOTE = """
     argument to tensorflow tensors. but will respect the device they are
     allocated on. The outputs will be converted back to the original array
     module and device.
+"""
+
+JAX_NOTE = """
+.. note::
+
+    This function uses ``jax`` internally, and will convert all its array
+    arguments to JAX arrays, respecting the device they are allocated on.
+    The outputs will be converted back to the original array module and device.
 """
 
 
@@ -217,8 +279,16 @@ def with_torch(fun):
     return _with(fun, _to_torch, TORCH_NOTE)
 
 
+def with_jax(fun):
+    """Ensure the function works internally with JAX arrays."""
+    return _with(fun, _to_jax, JAX_NOTE)
+
+
 def _get_device(input):
     """Determine computational device from input array."""
+    # Handle JAX arrays specially - they use a different device API
+    if is_jax_array(input):
+        return get_jax_device(input)
     try:
         return input.device
     except AttributeError:
@@ -244,7 +314,7 @@ def _get_leading_argument(args, kwargs):
 
 def _array_to_numpy(_arg):
     """Convert array to Numpy."""
-    if is_cuda_array(_arg):
+    if is_cuda_array(_arg) or is_jax_on_gpu(_arg):
         warnings.warn("data is on gpu, it will be moved to CPU.")
     xp = get_array_module(_arg)
     if xp.__name__ == "torch":
@@ -253,6 +323,8 @@ def _array_to_numpy(_arg):
         _arg = cp.asnumpy(_arg)
     elif "tensorflow" in xp.__name__:
         _arg = _arg.numpy()
+    elif xp.__name__ == "jax.numpy":
+        _arg = np.asarray(_arg)
     return _arg
 
 
@@ -276,6 +348,13 @@ def _array_to_cupy(_arg, device=None):
                 _arg = cp.asarray(_arg.numpy())
         else:
             _arg = cp.from_dlpack(tf.experimental.dlpack.to_dlpack(_arg))
+    elif xp.__name__ == "jax.numpy":
+        # Use DLPack for zero-copy transfer from JAX
+        if is_jax_on_gpu(_arg):
+            _arg = cp.from_dlpack(jax.dlpack.to_dlpack(_arg))
+        else:
+            with cp.cuda.Device(device):
+                _arg = cp.asarray(np.asarray(_arg))
 
     return _arg
 
@@ -296,6 +375,12 @@ def _array_to_torch(_arg, device=None):
             _arg = torch.as_tensor(_arg.numpy(), device=device)
         else:
             _arg = torch.from_dlpack(tf.experimental.dlpack.to_dlpack(_arg))
+    elif xp.__name__ == "jax.numpy":
+        # Use DLPack for zero-copy transfer from JAX
+        if is_jax_on_gpu(_arg) and torch.cuda.is_available():
+            _arg = torch.from_dlpack(jax.dlpack.to_dlpack(_arg))
+        else:
+            _arg = torch.as_tensor(np.asarray(_arg), device=device)
     return _arg
 
 
@@ -321,6 +406,56 @@ def _array_to_tensorflow(_arg):
             )
         else:
             _arg = tf.convert_to_tensor(_arg.numpy(force=True))
+    elif xp.__name__ == "jax.numpy":
+        # Use DLPack for zero-copy transfer from JAX
+        if is_jax_on_gpu(_arg) and TF_CUDA_AVAILABLE:
+            _arg = tf.experimental.dlpack.from_dlpack(jax.dlpack.to_dlpack(_arg))
+        else:
+            _arg = tf.convert_to_tensor(np.asarray(_arg))
+    return _arg
+
+
+def _array_to_jax(_arg, device=None):
+    """Convert array to JAX array.
+
+    Args:
+        _arg: Input array (numpy, cupy, torch, tensorflow, or jax).
+        device: Target JAX device. If None, uses default device.
+            String "cpu" is converted to None (JAX default).
+
+    Returns:
+        JAX array on the specified device.
+    """
+    # JAX doesn't accept "cpu" string - convert to None for default device
+    if device == "cpu" or str(device) == "cpu":
+        device = None
+
+    xp = get_array_module(_arg)
+    if xp.__name__ == "numpy":
+        _arg = jnp.asarray(_arg)
+        if device is not None:
+            _arg = jax.device_put(_arg, device)
+    elif xp.__name__ == "cupy":
+        # Use DLPack for zero-copy transfer from CuPy
+        _arg = jax.dlpack.from_dlpack(_arg.toDlpack())
+        if device is not None:
+            _arg = jax.device_put(_arg, device)
+    elif xp.__name__ == "torch":
+        if _arg.requires_grad:
+            _arg = _arg.detach()
+        # Use DLPack for zero-copy transfer from PyTorch
+        _arg = jax.dlpack.from_dlpack(torch.utils.dlpack.to_dlpack(_arg))
+        if device is not None:
+            _arg = jax.device_put(_arg, device)
+    elif "tensorflow" in xp.__name__:
+        _arg = jax.dlpack.from_dlpack(tf.experimental.dlpack.to_dlpack(_arg))
+        if device is not None:
+            _arg = jax.device_put(_arg, device)
+    elif xp.__name__ == "jax.numpy":
+        # Already a JAX array, just move device if needed
+        if device is not None:
+            _arg = jax.device_put(_arg, device)
+    return _arg
 
 
 def _convert(_array_to_xp, args, kwargs=None):
@@ -407,6 +542,24 @@ def _to_tensorflow(args, kwargs=None):
     return _convert(_array_to_tensorflow, args, kwargs)
 
 
+def _to_jax(args, kwargs=None, device=None):
+    """Convert a sequence of arguments to JAX arrays.
+
+    Non-arrays are ignored.
+
+    This respects the device placement of the arrays.
+
+    Args:
+        args: Positional arguments to convert.
+        kwargs: Keyword arguments to convert.
+        device: Target JAX device. If None, uses default device.
+
+    Returns:
+        Converted args and kwargs.
+    """
+    return _convert(partial(_array_to_jax, device=device), args, kwargs)
+
+
 def _to_interface(args, array_interface, device=None):
     """
     Convert a list of arguments to a given array interface.
@@ -441,6 +594,8 @@ def _to_interface(args, array_interface, device=None):
         args, _ = _to_cupy(args, device=device)
     elif array_interface.__name__ == "torch":
         args, _ = _to_torch(args, device=device)
+    elif array_interface.__name__ == "jax.numpy":
+        args, _ = _to_jax(args, device=device)
 
     if len(args) == 1:
         return args[0]

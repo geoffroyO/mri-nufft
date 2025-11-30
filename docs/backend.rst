@@ -17,6 +17,7 @@ Backend              Hardward     Batch computation   Precision        Array Int
 cufinufft_           GPU (CUDA)   ✔                   single           cupy/torch/numpy
 finufft_             CPU          ✔                   single/double    numpy/torch
 gpunufft_            GPU          ✔                   single/double    numpy/torch/cupy
+jax-finufft_         CPU/GPU      ✔                   single/double    numpy/jax
 tensorflow-nufft_    GPU (CUDA)   ✘                   single           tensorflow
 pynufft-cpu_         CPU          ✘                   single/double    numpy
 pynfft_              CPU          ✘                   single/double    numpy
@@ -28,6 +29,7 @@ stacked (*)          CPU/GPU      ✔                   single/double    numpy
 
 .. _cufinufft: https://github.com/flatironinstitute/finufft
 .. _finufft: https://github.com/flatironinstitute/finufft
+.. _jax-finufft: https://github.com/flatironinstitute/jax-finufft
 .. _tensorflow-nufft: https://github.com/flatironinstitute/pynufft
 .. _gpunufft: https://github.com/chaithyagr/gpuNUFFT
 .. _pynufft-cpu: https://github.com/jyhmiinlin/pynufft
@@ -98,6 +100,38 @@ PyNFFT requires Cython<3.0.0 to work.  and can be installed using
 
     pip install cython<3.0.0 pynfft2
 
+JAX (jax-finufft)
+~~~~~~~~~~~~~~~~~
+
+The JAX backend uses `jax-finufft <https://github.com/flatironinstitute/jax-finufft>`_ and provides native JAX autodiff support.
+
+.. code-block:: sh
+
+    pip install jax jaxlib jax-finufft
+
+For GPU support:
+
+.. code-block:: sh
+
+    pip install jax[cuda12] jax-finufft
+
+.. note::
+
+    The JAX backend supports native autodifferentiation via ``jax.grad``, making it ideal
+    for gradient-based optimization and deep learning applications without requiring PyTorch.
+
+    .. code-block:: python
+
+        import jax
+        from mrinufft import get_operator
+
+        nufft = get_operator("jax")(samples, shape)
+
+        def loss_fn(x):
+            return jnp.sum(jnp.abs(nufft.op(x) - kspace_obs)**2)
+
+        gradient = jax.grad(loss_fn)(image)  # Native JAX autodiff
+
 Which backend to use
 --------------------
 
@@ -106,3 +140,5 @@ We provided an extensive benchmark on computation and memory usage on https://gi
 .. tip::
 
    Overall, we recommend to use ``finufft`` for CPU, and ``cufinufft`` or ``gpunufft`` when CUDA GPU are available.
+
+   For users in the JAX ecosystem who need native autodifferentiation support, use the ``jax`` backend.

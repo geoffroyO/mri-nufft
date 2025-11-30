@@ -16,6 +16,12 @@ try:
 except ImportError:
     TORCH_AVAILABLE = False
 
+JAX_AVAILABLE = True
+try:
+    import jax.numpy as jnp
+except ImportError:
+    JAX_AVAILABLE = False
+
 
 def image_from_op(operator):
     """Generate a random image."""
@@ -51,6 +57,8 @@ def to_interface(data, interface):
         return torch.from_numpy(data)
     elif interface == "torch-gpu":
         return torch.from_numpy(data).to("cuda")
+    elif interface == "jax":
+        return jnp.asarray(data)
     return data
 
 
@@ -62,6 +70,8 @@ def from_interface(data, interface):
         return data.get()
     elif "torch" in interface:
         return data.cpu().numpy()
+    elif interface == "jax":
+        return np.asarray(data)
     return data
 
 
@@ -86,6 +96,10 @@ _param_array_interface = pytest.mark.parametrize(
                 not (TORCH_AVAILABLE and torch.cuda.is_available()),
                 reason="torch not available",
             ),
+        ),
+        pytest.param(
+            "jax",
+            marks=pytest.mark.skipif(not JAX_AVAILABLE, reason="jax not available"),
         ),
     ],
 )

@@ -12,11 +12,13 @@ from mrinufft._array_compat import (
     with_numpy_cupy,
     with_torch,
     with_tensorflow,
+    with_jax,
     _get_device,
     CUPY_AVAILABLE,
     AUTOGRAD_AVAILABLE,
     TENSORFLOW_AVAILABLE,
     TF_CUDA_AVAILABLE,
+    JAX_AVAILABLE,
 )
 
 from helpers import to_interface
@@ -33,6 +35,10 @@ if AUTOGRAD_AVAILABLE:
 
 if TENSORFLOW_AVAILABLE:
     import tensorflow as tf
+
+if JAX_AVAILABLE:
+    import jax
+    import jax.numpy as jnp
 
 
 def dummy_func(*args):
@@ -59,6 +65,10 @@ def dummy_func(*args):
             marks=pytest.mark.skipif(
                 not TENSORFLOW_AVAILABLE, reason="tensorflow not available"
             ),
+        ),
+        pytest.param(
+            with_jax,
+            marks=pytest.mark.skipif(not JAX_AVAILABLE, reason="jax not available"),
         ),
     ],
 )
@@ -171,4 +181,27 @@ def test_tensorflow_conversion(array_interface):
             "tensorflow.convert_to_tensor", wraps=tf.convert_to_tensor
         ) as mock_fun:
             _ = with_tensorflow(dummy_func)(array, array, array, 1.0, "a string")
+            assert mock_fun.call_count == 3
+
+
+@pytest.mark.skipif(JAX_AVAILABLE is False, reason="jax not available")
+@_param_array_interface
+def test_jax_conversion(array_interface):
+    """Test conversion to JAX arrays from various interfaces."""
+    # Create input array
+    array = to_interface(np.asarray([1.0, 2.0, 3.0]), array_interface)
+
+    # Execute function and monitor internal conversion
+    if array_interface == "numpy":
+        with patch("jax.numpy.asarray", wraps=jnp.asarray) as mock_fun:
+            _ = with_jax(dummy_func)(array, array, array, 1.0, "a string")
+            assert mock_fun.call_count == 3
+    if array_interface in ["cupy", "torch-gpu"]:
+        with patch("jax.dlpack.from_dlpack", wraps=jax.dlpack.from_dlpack) as mock_fun:
+            _ = with_jax(dummy_func)(array, array, array, 1.0, "a string")
+            assert mock_fun.call_count == 3
+    if array_interface == "torch-cpu":
+        # torch-cpu uses dlpack transfer
+        with patch("jax.dlpack.from_dlpack", wraps=jax.dlpack.from_dlpack) as mock_fun:
+            _ = with_jax(dummy_func)(array, array, array, 1.0, "a string")
             assert mock_fun.call_count == 3

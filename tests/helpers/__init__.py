@@ -9,6 +9,7 @@ from .factories import (
     from_interface,
     CUPY_AVAILABLE,
     TORCH_AVAILABLE,
+    JAX_AVAILABLE,
     param_array_interface,
 )
 
@@ -22,6 +23,7 @@ __all__ = [
     "from_interface",
     "CUPY_AVAILABLE",
     "TORCH_AVAILABLE",
+    "JAX_AVAILABLE",
     "param_array_interface",
     "batched_smaps_from_op",
 ]

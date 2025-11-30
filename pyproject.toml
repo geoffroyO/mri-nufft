@@ -83,6 +83,12 @@ profile="black"
 minversion = "6.0"
 norecursedirs = ["tests/helpers"]
 testpaths=["tests"]
+filterwarnings = [
+    # Ignore trajectory rescaling warnings in tests (expected behavior)
+    "ignore:Samples will be rescaled to:UserWarning:mrinufft._utils",
+    # Ignore Lipschitz convergence warnings (test uses low max_iter for speed)
+    "ignore:Lipschitz constant did not converge:UserWarning:mrinufft.operators.base",
+]
 
 [tool.pylsp-mypy]
 enabled = false
